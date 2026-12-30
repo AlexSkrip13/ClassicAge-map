@@ -1,0 +1,33 @@
+name: Sync ClassicAge 2.0 World Map
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Export worldmap from hosting
+        env:
+          PTERO_URL: ${{ secrets.PTERO_URL }}
+          PTERO_SERVER_ID: ${{ secrets.PTERO_SERVER_ID }}
+          PTERO_API_KEY: ${{ secrets.PTERO_API_KEY }}
+        run: python3 scripts/webmap_export.py --from-ptero --level-name world_ca2 --out .
+      - name: Commit and push if changed
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git config user.name "ClassicAge Map Bot"
+            git config user.email "map-bot@classicage.invalid"
+            git add -A
+            git commit -m "chore: update world map $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            git push
+          fi

@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>ClassicAge 2.0 World Map</title>
+<style>
+:root{--bg:#121417;--panel:rgba(24,27,32,.92);--border:#3b414a;--txt:#e6e8ec;--muted:#9aa3af;--accent:#5eb8ff;}
+*{box-sizing:border-box;margin:0;padding:0;}
+html,body{width:100%;height:100%;overflow:hidden;background:var(--bg);color:var(--txt);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;}
+#map{display:block;width:100%;height:100%;cursor:grab;touch-action:none;image-rendering:pixelated;}
+#map.dragging{cursor:grabbing;}
+.bar{position:fixed;top:12px;left:12px;right:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;pointer-events:none;z-index:10;}
+.group{display:flex;align-items:center;gap:6px;flex-wrap:wrap;pointer-events:auto;}
+.chip{background:var(--panel);border:2px solid var(--border);color:var(--txt);padding:6px 10px;border-radius:4px;font-family:inherit;font-size:12px;cursor:pointer;user-select:none;box-shadow:0 2px 8px rgba(0,0,0,.45);}
+.chip:hover{border-color:#697382;}
+.chip.active{background:#24384a;border-color:var(--accent);color:#fff;}
+.title{font-weight:700;cursor:default;letter-spacing:.3px;}
+.coords{position:fixed;bottom:12px;left:12px;background:var(--panel);border:2px solid var(--border);padding:5px 10px;border-radius:4px;font-size:12px;color:var(--txt);pointer-events:none;z-index:10;display:flex;gap:12px;align-items:center;}
+.zoombox{position:fixed;bottom:12px;right:12px;display:flex;flex-direction:column;gap:4px;z-index:10;}
+.zoombox button{width:34px;height:34px;font-size:16px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0;}
+.panel{position:fixed;top:56px;left:12px;width:270px;max-height:calc(100vh - 112px);overflow:auto;background:var(--panel);border:2px solid var(--border);border-radius:4px;padding:10px;z-index:11;display:none;box-shadow:0 6px 20px rgba(0,0,0,.55);}
+.panel.open{display:block;}
+.panel h3{font-size:12px;text-transform:uppercase;color:var(--muted);margin-bottom:8px;letter-spacing:.6px;}
+.list-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid transparent;border-radius:3px;cursor:pointer;}
+.list-item:hover{background:rgba(255,255,255,.07);border-color:#444b56;}
+.dot{width:10px;height:10px;border-radius:2px;flex:0 0 10px;border:1px solid rgba(0,0,0,.5);}
+.muted{color:var(--muted);font-size:11px;line-height:1.4;}
+@media(max-width:640px){.title{display:none;}.panel{width:calc(100vw - 24px);}.coords .upd{display:none;}}
+</style>
+</head>
+<body>
+<canvas id="map"></canvas>
+<div class="bar">
+  <div class="group">
+    <span class="chip title" id="mapTitle">ClassicAge 2.0</span>
+    <button class="chip active" id="btnDim0">Overworld</button>
+    <button class="chip" id="btnDimN">Nether</button>
+    <button class="chip active" id="btnBorders">Borders</button>
+    <button class="chip" id="btnCities">Cities</button>
+    <button class="chip" id="btnSpawn">Spawn</button>
+  </div>
+  <div class="group">
+    <button class="chip" id="btnLang">RU</button>
+  </div>
+</div>
+<div class="panel" id="citiesPanel"></div>
+<div class="coords"><span id="coords">X: 0  Z: 0</span><span class="muted upd" id="updated"></span></div>
+<div class="zoombox">
+  <button class="chip" id="btnZoomIn">+</button>
+  <button class="chip" id="btnZoomOut">&minus;</button>
+</div>
+<script>
+(function(){
+const COLORS=['#ff5555','#55ff55','#5555ff','#ffff55','#55ffff','#ff55ff','#ffaa00','#ffffff','#aaaaaa','#aa00aa','#00aaaa','#aa5500'];
+const I18N={
+  ru:{overworld:'Обычный мир',nether:'Незер',borders:'Границы',cities:'Города',spawn:'Спавн',noCities:'Городов в этом измерении нет.',updated:'Обновлено: '},
+  en:{overworld:'Overworld',nether:'Nether',borders:'Borders',cities:'Cities',spawn:'Spawn',noCities:'No cities in this dimension.',updated:'Updated: '}
+};
+let lang=(navigator.language||'en').toLowerCase().startsWith('ru')?'ru':'en';
+const t=k=>I18N[lang][k]||k;
+const canvas=document.getElementById('map');
+const ctx=canvas.getContext('2d');
+let meta={title:'ClassicAge 2.0',updatedAt:'',spawn:{x:0,z:0},dims:{'0':[],'-1':[]},borders:[]};
+let regionSets={'0':new Set(),'-1':new Set()};
+let tiles=new Map();
+let dim=0,camX=0,camZ=0,zoom=0.5,showBorders=true;
+let dpr=window.devicePixelRatio||1;
+let dragging=false,lastX=0,lastY=0,pinchDist=0;
+let rafPending=false;
+function scheduleDraw(){if(!rafPending){rafPending=true;requestAnimationFrame(()=>{rafPending=false;draw();});}}
+function parseHash(){
+  const h=location.hash.replace(/^#/,''); if(!h) return false;
+  const p=new URLSearchParams(h); let ok=false;
+  if(p.has('dim')){const d=parseInt(p.get('dim'),10);if(d===0||d===-1){dim=d;ok=true;}}
+  if(p.has('x')){const x=parseFloat(p.get('x'));if(isFinite(x)){camX=x;ok=true;}}
+  if(p.has('z')){const z=parseFloat(p.get('z'));if(isFinite(z)){camZ=z;ok=true;}}
+  if(p.has('zoom')){const z=parseFloat(p.get('zoom'));if(isFinite(z)&&z>=0.0625&&z<=8){zoom=z;ok=true;}}
+  return ok;
+}
+let hashT=null;
+function saveHash(){
+  clearTimeout(hashT);
+  hashT=setTimeout(()=>{location.replace('#dim='+dim+'&x='+Math.round(camX)+'&z='+Math.round(camZ)+'&zoom='+Number(zoom.toFixed(3)));},200);
+}
+function resize(){
+  dpr=window.devicePixelRatio||1;
+  canvas.width=Math.floor(window.innerWidth*dpr);
+  canvas.height=Math.floor(window.innerHeight*dpr);
+  canvas.style.width=window.innerWidth+'px';
+  canvas.style.height=window.innerHeight+'px';
+  scheduleDraw();
+}
+window.addEventListener('resize',resize);
+function updateStamp(){
+  const el=document.getElementById('updated');
+  if(!meta.updatedAt){el.textContent='';return;}
+  try{
+    const d=new Date(meta.updatedAt);
+    el.textContent=t('updated')+d.toLocaleString(lang==='ru'?'ru-RU':'en-GB',{dateStyle:'short',timeStyle:'short'});
+  }catch(e){el.textContent=t('updated')+meta.updatedAt;}
+}
+function applyI18n(){
+  document.documentElement.lang=lang;
+  document.getElementById('btnDim0').textContent=t('overworld');
+  document.getElementById('btnDimN').textContent=t('nether');
+  document.getElementById('btnBorders').textContent=t('borders');
+  document.getElementById('btnCities').textContent=t('cities');
+  document.getElementById('btnSpawn').textContent=t('spawn');
+  document.getElementById('btnLang').textContent=lang==='ru'?'EN':'RU';
+  updateStamp();renderCities();
+}
+function loadTile(d,rx,rz){
+  const key=d+':'+rx+':'+rz;
+  let entry=tiles.get(key);
+  if(entry) return entry;
+  entry={img:null,loading:true,failed:false};
+  tiles.set(key,entry);
+  const img=new Image();
+  img.onload=()=>{entry.img=img;entry.loading=false;entry.failed=false;scheduleDraw();};
+  img.onerror=()=>{entry.loading=false;entry.failed=true;};
+  img.src='./tiles/'+d+'/'+rx+'_'+rz+'.png';
+  return entry;
+}
+function worldToScreen(wx,wz){
+  const w=window.innerWidth,h=window.innerHeight;
+  return [(wx-camX)*zoom+w/2,(wz-camZ)*zoom+h/2];
+}
+function screenToWorld(sx,sy){
+  const w=window.innerWidth,h=window.innerHeight;
+  return [(sx-w/2)/zoom+camX,(sy-h/2)/zoom+camZ];
+}
+function draw(){
+  const w=window.innerWidth,h=window.innerHeight;
+  ctx.save();
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.fillStyle=dim===-1?'#1a0f0f':'#121417';
+  ctx.fillRect(0,0,w,h);
+  ctx.imageSmoothingEnabled=false;
+  const minW=screenToWorld(0,0),maxW=screenToWorld(w,h);
+  const rMinX=Math.floor(minW[0]/512),rMaxX=Math.floor(maxW[0]/512);
+  const rMinZ=Math.floor(minW[1]/512),rMaxZ=Math.floor(maxW[1]/512);
+  const rset=regionSets[String(dim)]||new Set();
+  for(let rz=rMinZ;rz<=rMaxZ;rz++){
+    for(let rx=rMinX;rx<=rMaxX;rx++){
+      if(!rset.has(rx+','+rz)) continue;
+      const e=loadTile(dim,rx,rz);
+      if(e&&e.img){
+        const p=worldToScreen(rx*512,rz*512);
+        const sz=512*zoom;
+        ctx.drawImage(e.img,Math.floor(p[0]),Math.floor(p[1]),Math.ceil(sz),Math.ceil(sz));
+      }
+    }
+  }
+  if(showBorders&&meta.borders){
+    ctx.lineWidth=Math.max(1.5,Math.min(3,zoom));
+    ctx.font='bold 12px ui-monospace,Menlo,monospace';
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    for(const b of meta.borders){
+      if(b.dim!==dim||!b.xs||b.xs.length<3) continue;
+      const col=COLORS[b.color%COLORS.length]||'#ffffff';
+      ctx.beginPath();
+      let cx=0,cz=0;
+      for(let i=0;i<b.xs.length;i++){
+        const p=worldToScreen(b.xs[i],b.zs[i]);
+        cx+=p[0];cz+=p[1];
+        if(i===0) ctx.moveTo(p[0],p[1]); else ctx.lineTo(p[0],p[1]);
+      }
+      ctx.closePath();
+      ctx.fillStyle=col+'24';ctx.fill();
+      ctx.strokeStyle=col;ctx.stroke();
+      if(b.name&&b.name!=='.'){
+        cx/=b.xs.length;cz/=b.xs.length;
+        ctx.strokeStyle='rgba(0,0,0,.85)';ctx.lineWidth=3;ctx.strokeText(b.name,cx,cz);
+        ctx.fillStyle='#fff';ctx.fillText(b.name,cx,cz);
+        ctx.lineWidth=Math.max(1.5,Math.min(3,zoom));
+      }
+    }
+  }
+  if(dim===0&&meta.spawn){
+    const sp=worldToScreen(meta.spawn.x,meta.spawn.z);
+    ctx.strokeStyle='#ffd94d';ctx.lineWidth=2;
+    ctx.beginPath();ctx.moveTo(sp[0]-6,sp[1]);ctx.lineTo(sp[0]+6,sp[1]);ctx.moveTo(sp[0],sp[1]-6);ctx.lineTo(sp[0],sp[1]+6);ctx.stroke();
+  }
+  ctx.restore();
+}
+function setDim(d){
+  dim=d;
+  document.getElementById('btnDim0').classList.toggle('active',dim===0);
+  document.getElementById('btnDimN').classList.toggle('active',dim===-1);
+  renderCities();saveHash();scheduleDraw();
+}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function renderCities(){
+  const el=document.getElementById('citiesPanel');
+  const list=(meta.borders||[]).filter(b=>b.dim===dim&&b.name&&b.name!=='.').sort((a,b)=>a.name.localeCompare(b.name,'ru'));
+  let html='<h3>'+t('cities')+' ('+list.length+')</h3>';
+  if(!list.length){html+='<div class="muted">'+t('noCities')+'</div>';}
+  else{
+    for(const b of list){
+      const col=COLORS[b.color%COLORS.length]||'#fff';
+      const cx=Math.round(b.xs.reduce((a,v)=>a+v,0)/b.xs.length);
+      const cz=Math.round(b.zs.reduce((a,v)=>a+v,0)/b.zs.length);
+      html+='<div class="list-item" data-x="'+cx+'" data-z="'+cz+'"><span style="display:flex;align-items:center;gap:8px;min-width:0"><span class="dot" style="background:'+col+'"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(b.name)+'</span></span><span class="muted" style="flex:0 0 auto">'+cx+', '+cz+'</span></div>';
+    }
+  }
+  el.innerHTML=html;
+  el.querySelectorAll('.list-item').forEach(it=>{it.onclick=()=>{camX=Number(it.dataset.x);camZ=Number(it.dataset.z);if(zoom<0.75)zoom=0.75;saveHash();scheduleDraw();};});
+}
+async function loadMeta(){
+  try{
+    const r=await fetch('./meta.json',{cache:'no-cache'});
+    if(!r.ok) return;
+    meta=await r.json();
+    document.title=meta.title||'ClassicAge 2.0 World Map';
+    document.getElementById('mapTitle').textContent=meta.title||'ClassicAge 2.0';
+    const s0=new Set(),sn=new Set();
+    for(const a of (meta.dims&&meta.dims['0'])||[]) s0.add(a[0]+','+a[1]);
+    for(const a of (meta.dims&&meta.dims['-1'])||[]) sn.add(a[0]+','+a[1]);
+    regionSets={'0':s0,'-1':sn};
+    if(!parseHash()&&meta.spawn){camX=meta.spawn.x;camZ=meta.spawn.z;}
+    updateStamp();renderCities();scheduleDraw();
+  }catch(e){}
+}
+function zoomAt(factor,sx,sy){
+  const before=screenToWorld(sx,sy);
+  zoom=Math.max(0.0625,Math.min(8,zoom*factor));
+  const after=screenToWorld(sx,sy);
+  camX+=before[0]-after[0];camZ+=before[1]-after[1];
+  saveHash();scheduleDraw();
+}
+canvas.addEventListener('mousedown',e=>{dragging=true;lastX=e.clientX;lastY=e.clientY;canvas.classList.add('dragging');});
+window.addEventListener('mouseup',()=>{if(dragging){dragging=false;canvas.classList.remove('dragging');saveHash();}});
+window.addEventListener('mousemove',e=>{
+  const w=screenToWorld(e.clientX,e.clientY);
+  document.getElementById('coords').textContent='X: '+Math.floor(w[0])+'  Z: '+Math.floor(w[1]);
+  if(!dragging) return;
+  camX-=(e.clientX-lastX)/zoom;camZ-=(e.clientY-lastY)/zoom;
+  lastX=e.clientX;lastY=e.clientY;scheduleDraw();
+});
+canvas.addEventListener('wheel',e=>{e.preventDefault();zoomAt(e.deltaY<0?1.25:0.8,e.clientX,e.clientY);},{passive:false});
+canvas.addEventListener('touchstart',e=>{
+  if(e.touches.length===1){dragging=true;lastX=e.touches[0].clientX;lastY=e.touches[0].clientY;}
+  else if(e.touches.length===2){dragging=false;pinchDist=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);}
+},{passive:true});
+canvas.addEventListener('touchmove',e=>{
+  if(e.touches.length===1&&dragging){
+    const nx=e.touches[0].clientX,ny=e.touches[0].clientY;
+    camX-=(nx-lastX)/zoom;camZ-=(ny-lastY)/zoom;lastX=nx;lastY=ny;scheduleDraw();
+  }else if(e.touches.length===2){
+    const nd=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);
+    if(pinchDist>0){const mx=(e.touches[0].clientX+e.touches[1].clientX)/2,my=(e.touches[0].clientY+e.touches[1].clientY)/2;zoomAt(nd/pinchDist,mx,my);}
+    pinchDist=nd;
+  }
+},{passive:true});
+canvas.addEventListener('touchend',()=>{dragging=false;pinchDist=0;saveHash();});
+document.getElementById('btnDim0').onclick=()=>setDim(0);
+document.getElementById('btnDimN').onclick=()=>setDim(-1);
+document.getElementById('btnBorders').onclick=e=>{showBorders=!showBorders;e.currentTarget.classList.toggle('active',showBorders);scheduleDraw();};
+document.getElementById('btnCities').onclick=()=>document.getElementById('citiesPanel').classList.toggle('open');
+document.getElementById('btnSpawn').onclick=()=>{setDim(0);camX=meta.spawn?meta.spawn.x:0;camZ=meta.spawn?meta.spawn.z:0;zoom=0.5;saveHash();scheduleDraw();};
+document.getElementById('btnZoomIn').onclick=()=>zoomAt(1.5,window.innerWidth/2,window.innerHeight/2);
+document.getElementById('btnZoomOut').onclick=()=>zoomAt(1/1.5,window.innerWidth/2,window.innerHeight/2);
+document.getElementById('btnLang').onclick=()=>{lang=lang==='ru'?'en':'ru';applyI18n();scheduleDraw();};
+resize();applyI18n();loadMeta();
+})();
+</script>
+</body>
+</html>
